@@ -176,6 +176,15 @@ class UniqueSetTests: CollectionTestCase {
       }
     }
   }
+
+  @available(SwiftStdlib 6.4, *)
+  func test_borrowing_iterator_from_endIndex() {
+    withEvery("count", in: [0, 1, 10, 28, 29, 100, 1000]) { count in
+      let s = UniqueSet(copying: 0 ..< count)
+      var it = s.makeBorrowingIterator(from: s.endIndex, to: s.endIndex)
+      expectTrue(it.nextSpan().isEmpty)
+    }
+  }
 #endif
 
   func test_iteration_indexAfter() {
@@ -281,6 +290,31 @@ class UniqueSetTests: CollectionTestCase {
         j += 1
       }
       expectEqual(set.capacity, expectedCapacities[j])
+    }
+  }
+
+  func test_churn_full_growsOnce() {
+    // Repeatedly removing and inserting items in a full set builds up
+    // tombstones. Rather than rehashing in place at short intervals, the set
+    // should grow its storage once, then settle.
+    withEvery("scale", in: _HTable.minimumScale ..< _HTable.minimumScale + 4) { scale in
+      let count = _HTable.maximumCapacity(forScale: scale)
+      var set = UniqueSet<Int>(minimumCapacity: count)
+      for i in 0 ..< count {
+        expectNil(set.insert(i))
+      }
+      expectEqual(set._scale, scale)
+      withEvery("i", in: 0 ..< 8 * count) { i in
+        expectEqual(set.remove(i), i)
+        expectNil(set.insert(count + i))
+        expectTrue(set._checkInvariants())
+        expectLessThanOrEqual(set._scale, scale + 1)
+      }
+      expectEqual(set._scale, scale + 1)
+      expectEqual(set.count, count)
+      withEvery("i", in: 0 ..< 9 * count) { i in
+        expectEqual(set.contains(i), i >= 8 * count)
+      }
     }
   }
 

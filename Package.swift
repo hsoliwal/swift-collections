@@ -319,8 +319,7 @@ let targets: [CustomTarget] = [
     dependencies: ["InternalCollectionsUtilities"],
     directory: "RopeModule",
     exclude: ["CMakeLists.txt"],
-    // FIXME: _modify accessors in RopeModule seem to be broken in Swift 6 mode
-    settings: _settings + [.swiftLanguageMode(.v5)]),
+    settings: _settings),
   .target(
     kind: .test,
     name: "RopeModuleTests",
@@ -344,7 +343,7 @@ let targets: [CustomTarget] = [
   .target(
     kind: .test,
     name: "TrailingElementsTests",
-    dependencies: ["TrailingElementsModule"]),
+    dependencies: ["TrailingElementsModule", "_CollectionsTestSupport"]),
 
   .target(
     kind: .exported,

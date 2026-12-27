@@ -560,6 +560,53 @@ class TreeSetTests: CollectionTestCase {
     }
   }
 
+  func test_union_keeps_self_instances() {
+    // Equal to another member with the same `key`, whatever its `tag`.
+    struct Tagged: Hashable {
+      var key: RawCollider
+      var tag: Int
+      static func == (left: Self, right: Self) -> Bool { left.key == right.key }
+      func hash(into hasher: inout Hasher) { hasher.combine(key.hash.value) }
+      func _rawHashValue(seed: Int) -> Int { key._rawHashValue(seed: seed) }
+    }
+
+    withEverySubset("a", of: testItems) { a in
+      let x = TreeSet(a.map { Tagged(key: $0, tag: 0) })
+      withEverySubset("b", of: testItems) { b in
+        let y = TreeSet(b.map { Tagged(key: $0, tag: 1) })
+        let z = TreeDictionary(uniqueKeysWithValues: y.map { ($0, 0) })
+        let shared = Set(a.map(\.identity)).intersection(b.map(\.identity))
+
+        func check(_ result: TreeSet<Tagged>, _ label: String) {
+          for member in result where shared.contains(member.key.identity) {
+            expectEqual(member.tag, 0, "\(label) took \(member.key) from other")
+          }
+        }
+        check(x.union(y), "union(TreeSet)")
+        check(x.union(z.keys), "union(TreeDictionary.Keys)")
+        var w = x
+        w.formUnion(y)
+        check(w, "formUnion(TreeSet)")
+        w = x
+        w.formUnion(z.keys)
+        check(w, "formUnion(TreeDictionary.Keys)")
+
+        // The `some Sequence` overloads forward a `TreeSet` argument
+        // to `union(_: TreeSet)`.
+        func union(_ other: some Sequence<Tagged>) -> TreeSet<Tagged> {
+          x.union(other)
+        }
+        func formUnion(_ other: some Sequence<Tagged>) -> TreeSet<Tagged> {
+          var result = x
+          result.formUnion(other)
+          return result
+        }
+        check(union(y), "union(some Sequence)")
+        check(formUnion(y), "formUnion(some Sequence)")
+      }
+    }
+  }
+
   func test_union_pushing_item_into_new_child() {
     let a1 = RawCollider(1, "A")     // level-0 bucket = 10
     let a2 = RawCollider(2, "B")     // level-0 bucket = 11
@@ -733,6 +780,28 @@ class TreeSetTests: CollectionTestCase {
               expectEqual(old, replacement)
               expectNotIdentical(old, replacement)
             }
+          }
+        }
+      }
+    }
+  }
+
+  func test_update_at_keeps_copies() {
+    withEverySubset("a", of: testItems) { a in
+      withEvery("offset", in: 0 ..< a.count) { offset in
+        withEvery("isRootShared", in: [false, true]) { isRootShared in
+          withLifetimeTracking { tracker in
+            let original = TreeSet(tracker.instances(for: a))
+            var copy = original
+            if !isRootShared {
+              copy.insert(tracker.instance(for: RawCollider(10, "E")))
+            }
+            let i = copy.firstIndex { $0.payload == a[offset] }!
+            let expected = copy[i]
+            let replacement = tracker.instance(for: a[offset])
+            expectIdentical(copy.update(replacement, at: i), expected)
+            expectIdentical(copy.first { $0 == replacement }, replacement)
+            expectIdentical(original.first { $0 == replacement }, expected)
           }
         }
       }

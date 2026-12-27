@@ -69,6 +69,48 @@ final class SortedDictionaryTests: CollectionTestCase {
     ])
   }
 
+  func test_keysWithValues_duplicates_keepLastKey() {
+    // Keys that compare equal but are distinguishable by their tag.
+    struct Key: Comparable {
+      var value: Int
+      var tag: Int
+
+      static func == (left: Self, right: Self) -> Bool {
+        left.value == right.value
+      }
+
+      static func < (left: Self, right: Self) -> Bool {
+        left.value < right.value
+      }
+    }
+
+    withEvery("count", in: [1, 2, 10, 100]) { count in
+      withEvery("copies", in: [2, 3]) { copies in
+        // Every key appears `copies` times. Each pair carries its copy number
+        // both in the tag of its key and in its value.
+        let labeled: [(key: Key, value: Int)] = (0 ..< copies).flatMap { copy in
+          let keys = copy.isMultiple(of: 2)
+            ? Array(0 ..< count)
+            : Array((0 ..< count).reversed())
+          return keys.map { (key: Key(value: $0, tag: copy), value: copy) }
+        }
+        let unlabeled: [(Key, Int)] = labeled.map { ($0.key, $0.value) }
+
+        withEvery("isLabeled", in: [false, true]) { isLabeled in
+          let d = isLabeled
+            ? SortedDictionary(keysWithValues: labeled)
+            : SortedDictionary(keysWithValues: unlabeled)
+          expectEqual(d.count, count)
+          // The last instance of each key-value pair is the one that is kept.
+          for (key, value) in d {
+            expectEqual(key.tag, copies - 1)
+            expectEqual(value, copies - 1)
+          }
+        }
+      }
+    }
+  }
+
   func test_grouping_initializer() {
     let items: [String] = [
       "one", "two", "three", "four", "five",
@@ -107,6 +149,45 @@ final class SortedDictionaryTests: CollectionTestCase {
     }
   }
 
+  func test_formIndexOffsetBy() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18, 29, 30, 53, 54]) { count in
+      withEvery("isBulk", in: [false, true]) { isBulk in
+        withLifetimeTracking { tracker in
+          let (inserted, kvs) = tracker.sortedDictionary(keys: 0 ..< count)
+          let dictionary = isBulk
+            ? SortedDictionary(sortedKeysWithValues: kvs)
+            : inserted
+          let keys = dictionary.keys
+          let values = dictionary.values
+          let indices = Array(dictionary.indices) + [dictionary.endIndex]
+          withEvery("offset", in: 0 ... count) { offset in
+            withEvery("distance", in: -offset ... count - offset) { distance in
+              let start = indices[offset]
+              var index = start
+              dictionary.formIndex(&index, offsetBy: distance)
+              var keyIndex = start
+              keys.formIndex(&keyIndex, offsetBy: distance)
+              var valueIndex = start
+              values.formIndex(&valueIndex, offsetBy: distance)
+              if offset + distance < count {
+                let (key, value) = kvs[offset + distance]
+                expectEqual(dictionary[index].key, key)
+                expectEqual(dictionary[index].value, value)
+                expectEqual(keys[keyIndex], key)
+                expectEqual(values[valueIndex], value)
+              }
+              let expected = kvs[(offset + distance)...]
+                .map { (key: $0, value: $1) }
+              expectEqualElements(dictionary[index...], expected)
+              expectEqualElements(dictionary[keyIndex...], expected)
+              expectEqualElements(dictionary[valueIndex...], expected)
+            }
+          }
+        }
+      }
+    }
+  }
+
   func test_bidirectionalCollection() {
     withEvery("count", in: [1, 2, 4, 8, 16, 32, 64]) { count in
       withLifetimeTracking { tracker in
@@ -116,6 +197,32 @@ final class SortedDictionaryTests: CollectionTestCase {
           d,
           expectedContents: kvs,
           by: { $0.key == $1.key && $0.value == $1.value }
+        )
+      }
+    }
+  }
+
+  func test_keys_bidirectionalCollection() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18]) { count in
+      withLifetimeTracking { tracker in
+        let (d, kvs) = tracker.sortedDictionary(keys: 0 ..< count)
+
+        checkBidirectionalCollection(
+          d.keys,
+          expectedContents: kvs.map { key, _ in key }
+        )
+      }
+    }
+  }
+
+  func test_values_bidirectionalCollection() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18]) { count in
+      withLifetimeTracking { tracker in
+        let (d, kvs) = tracker.sortedDictionary(keys: 0 ..< count)
+
+        checkBidirectionalCollection(
+          d.values,
+          expectedContents: kvs.map { _, value in value }
         )
       }
     }
@@ -187,6 +294,48 @@ final class SortedDictionaryTests: CollectionTestCase {
     }
   }
 
+  func test_assigningEqualKey_keepsExistingKey() {
+    // Keys that compare equal but are distinguishable by their tag.
+    struct Key: Comparable {
+      var value: Int
+      var tag: Int
+
+      static func == (left: Self, right: Self) -> Bool {
+        left.value == right.value
+      }
+
+      static func < (left: Self, right: Self) -> Bool {
+        left.value < right.value
+      }
+    }
+
+    let operations = [
+      "subscript(_:)", "subscript(_:default:)", "updateValue(_:forKey:)",
+    ]
+    withEvery("count", in: [1, 2, 4, 8, 16, 32, 64]) { count in
+      withEvery("offset", in: 0 ..< count) { offset in
+        withEvery("operation", in: operations) { operation in
+          var d = SortedDictionary(
+            keysWithValues: (0 ..< count).map { (Key(value: $0, tag: 0), $0) })
+          let key = Key(value: offset, tag: 1)
+          switch operation {
+          case "subscript(_:)":
+            d[key] = -1
+          case "subscript(_:default:)":
+            d[key, default: 0] = -1
+          default:
+            expectEqual(d.updateValue(-1, forKey: key), offset)
+          }
+          expectEqual(d.count, count)
+          // Like `Dictionary`, keep the existing key and replace the value.
+          let element = d[d.index(d.startIndex, offsetBy: offset)]
+          expectEqual(element.key.tag, 0)
+          expectEqual(element.value, -1)
+        }
+      }
+    }
+  }
+
   func test_modifyValue_forKey_default_closure_update() {
     withEvery("count", in: 0 ..< 30) { count in
       withEvery("offset", in: 0 ..< count) { offset in
@@ -233,6 +382,36 @@ final class SortedDictionaryTests: CollectionTestCase {
                 let v = d[keys[i]]
                 expectEqual(v, values[i])
               }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  func test_modifyValue_forKey_default_throwing() {
+    // A throwing `body` must leave the dictionary as it was.
+    // (https://github.com/apple/swift-collections/issues/898)
+    struct Boom: Error {}
+
+    withEvery("count", in: 0 ..< 30) { count in
+      withEvery("isShared", in: [false, true]) { isShared in
+        withEvery("key", in: -1 ... count) { key in
+          var d = SortedDictionary(keysWithValues: (0 ..< count).map { ($0, 100 + $0) })
+          withHiddenCopies(if: isShared, of: &d) { d in
+            do {
+              try d.modifyValue(forKey: key, default: -1) { value in
+                value = -2
+                throw Boom()
+              }
+              expectTrue(false, "modifyValue should have thrown")
+            } catch {
+              expectTrue(error is Boom)
+            }
+            expectEqual(d.count, count)
+            expectEqualElements(d.keys, Array(0 ..< count))
+            if key < 0 || key >= count {
+              expectNil(d[key])
             }
           }
         }
@@ -477,6 +656,31 @@ final class SortedDictionaryTests: CollectionTestCase {
       [keysShifted.dropFirst(10).prefix(20)],
     ]
     checkHashable(equivalenceClasses: classes)
+  }
+
+  func test_subSequence_bidirectionalCollection() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18, 29, 30, 53, 54, 149, 150]) { count in
+      withEvery("isBulk", in: [false, true]) { isBulk in
+        withLifetimeTracking { tracker in
+          let (inserted, kvs) = tracker.sortedDictionary(keys: 0 ..< count)
+          let dictionary = isBulk
+            ? SortedDictionary(sortedKeysWithValues: kvs)
+            : inserted
+          let indices = Array(dictionary.indices) + [dictionary.endIndex]
+          let lengths = Set([0, 1, 8].map { min($0, count) }).sorted()
+          withEvery("length", in: lengths) { length in
+            let starts = Set([0, (count - length) / 2, count - length]).sorted()
+            withEvery("start", in: starts) { start in
+              let end = start + length
+              checkBidirectionalCollection(
+                dictionary[indices[start] ..< indices[end]],
+                expectedContents: Array(kvs[start ..< end]),
+                by: { $0.key == $1.key && $0.value == $1.value })
+            }
+          }
+        }
+      }
+    }
   }
 }
 

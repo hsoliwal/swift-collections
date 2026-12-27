@@ -70,6 +70,29 @@ class TestBigString: CollectionTestCase {
     expectNotEqual(a.utf16, b.utf16)
   }
 
+  func test_Comparable_is_characterwise() {
+    // Pairs whose characterwise order differs from `String`'s order.
+    let cases: [(String, String)] = [
+      ("\ra", "\r\n"),
+      ("x中", "x\u{301}"),
+      ("ü\u{334}", "ü각"),
+      ("a", "ab"),
+      ("Cafe\u{301}", "Cafes"),
+    ]
+    for (a, b) in cases {
+      let expected = a.lexicographicallyPrecedes(b)
+      let reversed = b.lexicographicallyPrecedes(a)
+      let bigA = BigString(a)
+      let bigB = BigString(b)
+      expectEqual(bigA < bigB, expected, "\(a.debugDescription) < \(b.debugDescription)")
+      expectEqual(bigB < bigA, reversed, "\(b.debugDescription) < \(a.debugDescription)")
+      expectEqual(bigA[...] < bigB[...], expected, "\(a.debugDescription)[...] < \(b.debugDescription)[...]")
+      expectEqual(bigB[...] < bigA[...], reversed, "\(b.debugDescription)[...] < \(a.debugDescription)[...]")
+    }
+    expectTrue(BigString("\ra") < BigString("\r\n"))
+    expectFalse("\ra" < "\r\n")
+  }
+
   func test_descriptions() {
     let s: BigString = "Café"
     expectEqual(s.description, "Café")
@@ -101,6 +124,64 @@ class TestBigString: CollectionTestCase {
   func testUTF16View() {
     let str = BigString(shortSample)
     checkBidirectionalCollection(str.utf16, expectedContents: shortSample.utf16)
+  }
+
+  func test_UTF16View_equality_from_trailing_surrogate() {
+    // https://github.com/apple/swift-collections/issues/861
+    for pad in [0, 1, 4, 100] {
+      let left = BigString("😀xyz")
+      let right = BigString(String(repeating: "a", count: pad) + "😀xyz")
+      let lhs = left.utf16[left.utf16.index(left.startIndex, offsetBy: 1)...]
+      let rhsIndex = right.utf16.index(right.startIndex, offsetBy: pad + 1)
+      let rhs = right.utf16[rhsIndex...]
+      expectTrue(lhs.elementsEqual(rhs))
+      expectEqual(rhs, lhs)
+      expectEqual(lhs, rhs)
+    }
+
+    // An empty slice starting on a trailing surrogate compares equal to
+    // itself and to an empty slice at a scalar boundary.
+    let emoji: BigString = "😀"
+    let trailing = emoji.utf16.index(after: emoji.startIndex)
+    let empty = emoji.utf16[trailing ..< trailing]
+    expectTrue(empty.isEmpty)
+    expectEqual(empty, empty)
+    let emptyAtStart = emoji.utf16[emoji.startIndex ..< emoji.startIndex]
+    expectEqual(empty, emptyAtStart)
+    expectEqual(emptyAtStart, empty)
+
+    // Slices starting on a trailing surrogate at different offsets of the
+    // same string, in both directions.
+    let str = BigString("😀ab😀ab")
+    let i1 = str.utf16.index(str.startIndex, offsetBy: 1)
+    let j1 = str.utf16.index(str.startIndex, offsetBy: 4)
+    let i2 = str.utf16.index(str.startIndex, offsetBy: 5)
+    let j2 = str.utf16.index(str.startIndex, offsetBy: 8)
+    let a = str.utf16[i1 ..< j1]
+    let b = str.utf16[i2 ..< j2]
+    expectTrue(a.elementsEqual(b))
+    expectEqual(a, b)
+    expectEqual(b, a)
+
+    // Every pair of UTF-16 slices of two strings with the same contents
+    // built different ways must agree with elementsEqual, in both directions.
+    var chunked = BigString("😀ab")
+    chunked.append(contentsOf: BigString("😀ab"))
+    let flat = BigString("😀ab😀ab")
+    let indices1 = Array(flat.utf16.indices) + [flat.utf16.endIndex]
+    let indices2 = Array(chunked.utf16.indices) + [chunked.utf16.endIndex]
+    for i in indices1.indices {
+      for j in i ..< indices1.indices.endIndex {
+        let x = flat.utf16[indices1[i] ..< indices1[j]]
+        for k in indices2.indices {
+          for l in k ..< indices2.indices.endIndex {
+            let y = chunked.utf16[indices2[k] ..< indices2[l]]
+            expectEqual(x == y, x.elementsEqual(y))
+            expectEqual(y == x, y.elementsEqual(x))
+          }
+        }
+      }
+    }
   }
 
   func testUnicodeScalarView() {
@@ -471,6 +552,59 @@ class TestBigString: CollectionTestCase {
         expectEqual(b.first, a.first)
         expectEqual(b.last, a.last)
       }
+    }
+  }
+
+  func test_indices_utf16_negativeOffsetAcrossChunkBoundary() {
+    let input = String(repeating: "a", count: 300)
+    let big = BigString(input)
+
+    // This input's first chunk holds 127 UTF-16 code units, so moving
+    // backward by 5 from offset 130 crosses a chunk boundary.
+    let pos = big.utf16.index(big.startIndex, offsetBy: 130)
+    let direct = big.utf16.index(pos, offsetBy: -5)
+    expectEqual(direct.utf8Offset, 125)
+
+    let limited = big.utf16.index(pos, offsetBy: -5, limitedBy: big.startIndex)
+    expectNotNil(limited)
+    if let limited {
+      expectEqual(limited.utf8Offset, 125)
+    }
+
+    let substring = big[...]
+    let subDirect = substring.utf16.index(pos, offsetBy: -5)
+    expectEqual(subDirect.utf8Offset, 125)
+
+    let subLimited = substring.utf16.index(
+      pos, offsetBy: -5, limitedBy: substring.startIndex)
+    expectNotNil(subLimited)
+    if let subLimited {
+      expectEqual(subLimited.utf8Offset, 125)
+    }
+  }
+
+  func test_indices_utf16_everyNegativeOffset() {
+    // Mixed 1-, 2-, 3- and 4-byte scalars, long enough to span several chunks.
+    // Written by Joseph-Cursio in apple/swift-collections#886.
+    let flat = String(repeating: "aé中😀b", count: 40)
+    let big = BigString(flat)
+    let count = flat.utf16.count
+    let indices = (0 ... count).map { big.utf16.index(big.startIndex, offsetBy: $0) }
+    for start in 0 ... count {
+      for distance in 0 ... start {
+        expectEqual(
+          big.utf16.index(indices[start], offsetBy: -distance),
+          indices[start - distance],
+          "start: \(start), distance: \(-distance)")
+        expectEqual(
+          big.utf16.index(
+            indices[start], offsetBy: -distance, limitedBy: big.startIndex),
+          indices[start - distance],
+          "start: \(start), distance: \(-distance)")
+      }
+      expectNil(
+        big.utf16.index(
+          indices[start], offsetBy: -(start + 1), limitedBy: big.startIndex))
     }
   }
 
@@ -1030,6 +1164,20 @@ class TestBigString: CollectionTestCase {
     expectEqual(s3.base, "Foo🇭🇺🇸🇨🇦🇺🇸🇨\u{1f1e6}bar")
   }
 
+  func test_unicodeScalars_index_before_unaligned() {
+    // Every scalar is two UTF-8 code units long, so every chunk starts with
+    // one, and every odd UTF-8 offset is inside a scalar.
+    let flat = String(repeating: "\u{E9}", count: 1000)
+    let big = BigString(flat)
+    withEvery("offset", in: stride(from: 3, to: flat.utf8.count, by: 2)) { offset in
+      let i = big.utf8.index(big.startIndex, offsetBy: offset)
+      let j = big.unicodeScalars.index(before: i)
+      expectEqual(big.utf8.distance(from: big.startIndex, to: j), offset - 3)
+      let k = big.unicodeScalars.index(i, offsetBy: -1)
+      expectEqual(k, j)
+    }
+  }
+
   func test_unicodeScalars_mutations() {
     let b1: BigString = "Foo👩👧bar" // WOMAN, GIRL
     var s1 = b1.prefix(4)
@@ -1204,6 +1352,46 @@ class TestBigString: CollectionTestCase {
           let r2 = big.index(roundingDown: j2)
           expectEqual(k2, r2, "distance: \(d2), index: \(k2), rounded: \(r2)")
         }
+      }
+    }
+  }
+
+  func test_distance_with_shared_subtrees() {
+    // Inserting a string into itself makes parts of the underlying tree share
+    // the same nodes.
+    let flat = String(repeating: "abcdefghij", count: 5000)
+    var big = BigString(flat)
+    big.append(contentsOf: big)
+    big._invariantCheck()
+    let i = big.index(big.startIndex, offsetBy: 1358)
+    let j = big.index(big.startIndex, offsetBy: 51353)
+    expectEqual(i.utf8Offset, 1358)
+    expectEqual(j.utf8Offset, 51353)
+    expectEqual(big.distance(from: i, to: j), 49995)
+    expectEqual(big.distance(from: j, to: i), -49995)
+    expectEqual(big.unicodeScalars.distance(from: i, to: j), 49995)
+    expectEqual(big.utf16.distance(from: i, to: j), 49995)
+    expectEqual(big.index(i, offsetBy: 49995), j)
+    expectEqual(big.index(i, offsetBy: 49995).utf8Offset, 51353)
+
+    var flat2 = flat
+    var big2 = BigString(flat)
+    let s = big2.index(big2.startIndex, offsetBy: 1000)
+    let e = big2.index(big2.startIndex, offsetBy: 40000)
+    big2.insert(contentsOf: big2[s ..< e], at: big2.index(big2.startIndex, offsetBy: 45000))
+    flat2.insert(
+      contentsOf: flat.dropFirst(1000).prefix(39000),
+      at: flat2.index(flat2.startIndex, offsetBy: 45000))
+    big2._invariantCheck()
+    expectEqual(String(big2), flat2)
+    checkCharacterIndices(flat2, big2)
+    checkScalarIndices(flat2, big2)
+    checkUTF16Indices(flat2, big2)
+    let indices = Array(big2.indices) + [big2.endIndex]
+    for a in stride(from: 0, to: indices.count, by: 997) {
+      for b in stride(from: 0, to: indices.count, by: 1009) {
+        expectEqual(big2.distance(from: indices[a], to: indices[b]), b - a, "a: \(a), b: \(b)")
+        expectEqual(big2.index(indices[a], offsetBy: b - a), indices[b], "a: \(a), b: \(b)")
       }
     }
   }
