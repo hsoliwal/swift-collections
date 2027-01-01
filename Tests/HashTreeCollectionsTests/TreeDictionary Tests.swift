@@ -1608,9 +1608,90 @@ class TreeDictionaryTests: CollectionTestCase {
 
             expected1.merge(expected2, uniquingKeysWith: combine)
 
-            withHiddenCopies(if: isShared, of: &expected1) { expected1 in
+            withHiddenCopies(if: isShared, of: &actual1) { actual1 in
               actual1.merge(actual2, uniquingKeysWith: combine)
               expectEqualDictionaries(actual1, expected1)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  func test_merge_keeps_self_keys() {
+    // Equal to another key with the same `key`, whatever its `tag`.
+    struct Tagged: Hashable {
+      var key: RawCollider
+      var tag: Int
+      static func == (left: Self, right: Self) -> Bool { left.key == right.key }
+      func hash(into hasher: inout Hasher) { hasher.combine(key.hash.value) }
+      func _rawHashValue(seed: Int) -> Int { key._rawHashValue(seed: seed) }
+    }
+
+    withEverySubset("a", of: testItems) { a in
+      let x = TreeDictionary(
+        uniqueKeysWithValues: a.map { (Tagged(key: $0, tag: 0), 0) })
+      withEverySubset("b", of: testItems) { b in
+        let y = TreeDictionary(
+          uniqueKeysWithValues: b.map { (Tagged(key: $0, tag: 1), 1) })
+        let shared = Set(a.map(\.identity)).intersection(b.map(\.identity))
+
+        func check(_ result: TreeDictionary<Tagged, Int>, _ label: String) {
+          for (key, value) in result where shared.contains(key.key.identity) {
+            expectEqual(key.tag, 0, "\(label) took \(key.key) from other")
+            expectEqual(value, 1, "\(label) didn't combine \(key.key)")
+          }
+        }
+        var z = x
+        z.merge(y) { $0 + $1 }
+        check(z, "merge(TreeDictionary)")
+        check(x.merging(y) { $0 + $1 }, "merging(TreeDictionary)")
+      }
+    }
+  }
+
+  func test_merge_throwing() {
+    struct TestError: Error {}
+
+    // Have three items with the same hash.
+    let items = testItems.dropFirst() + [RawCollider(10, "ACAD")]
+    withEverySubset("a", of: items) { a in
+      let x = TreeDictionary(
+        uniqueKeysWithValues: a.map { ($0, $0.identity + 100) })
+      withEverySubset("b", of: items) { b in
+        let y = TreeDictionary(
+          uniqueKeysWithValues: b.map { ($0, $0.identity + 200) })
+        let shared = Set(a).intersection(b).count
+        withEvery("throwAt", in: 0 ..< shared) { throwAt in
+          withEvery("isShared", in: [false, true]) { isShared in
+            var z = TreeDictionary(
+              uniqueKeysWithValues: a.map { ($0, $0.identity + 100) })
+            withHiddenCopies(if: isShared, of: &z) { z in
+              var calls = 0
+              expectThrows {
+                try z.merge(y) { old, new in
+                  if calls == throwAt { throw TestError() }
+                  calls += 1
+                  return old + new
+                }
+              }
+              z._invariantCheck()
+              expectEqual(z.count, z.reduce(into: 0) { n, _ in n += 1 })
+              var combined = 0
+              for (key, value) in z {
+                switch (x[key], y[key]) {
+                case let (old?, new?):
+                  if value == old + new {
+                    combined += 1
+                  } else {
+                    expectEqual(value, old)
+                  }
+                case let (old, new):
+                  expectEqual(value, old ?? new)
+                }
+              }
+              expectEqual(combined, throwAt)
+              expectTrue(a.allSatisfy { z[$0] != nil })
             }
           }
         }

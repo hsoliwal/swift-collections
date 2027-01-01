@@ -77,6 +77,27 @@ class SortedSetTests: CollectionTestCase {
     }
   }
 
+  func test_formIndexOffsetBy() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18, 29, 30, 53, 54]) { count in
+      withEvery("isBulk", in: [false, true]) { isBulk in
+        let set = isBulk
+          ? SortedSet(sortedElements: 0 ..< count)
+          : SortedSet(0 ..< count)
+        let indices = Array(set.indices) + [set.endIndex]
+        withEvery("offset", in: 0 ... count) { offset in
+          withEvery("distance", in: -offset ... count - offset) { distance in
+            var index = indices[offset]
+            set.formIndex(&index, offsetBy: distance)
+            if offset + distance < count {
+              expectEqual(set[index], offset + distance)
+            }
+            expectEqualElements(set[index...], offset + distance ..< count)
+          }
+        }
+      }
+    }
+  }
+
   func test_firstIndexOf_lastIndexOf() {
     withEvery("count", in: 0 ..< 20) { count in
       let contents = Array(0 ..< count)
@@ -320,6 +341,25 @@ class SortedSetTests: CollectionTestCase {
       [SortedSet(evens.map { $0 == 56 ? 57 : $0 })[20 ..< 60]],
     ]
     checkHashable(equivalenceClasses: classes)
+  }
+
+  func test_subSequence_BidirectionalCollection() {
+    withEvery("count", in: [0, 1, 5, 6, 17, 18, 29, 30, 53, 54, 149, 150]) { count in
+      withEvery("isBulk", in: [false, true]) { isBulk in
+        let set = isBulk
+          ? SortedSet(sortedElements: 0 ..< count)
+          : SortedSet(0 ..< count)
+        let lengths = Set([0, 1, 8].map { min($0, count) }).sorted()
+        withEvery("length", in: lengths) { length in
+          let starts = Set([0, (count - length) / 2, count - length]).sorted()
+          withEvery("start", in: starts) { start in
+            let end = start + length
+            checkBidirectionalCollection(
+              set[start ..< end], expectedContents: start ..< end)
+          }
+        }
+      }
+    }
   }
 
   func test_Encodable() throws {
@@ -693,6 +733,44 @@ class SortedSetTests: CollectionTestCase {
     let oldMember = set.update(with: Item(key: 1, tag: "c"))
     expectEqual(oldMember?.tag, "a")
     expectEqual(set.first?.tag, "c")
+  }
+
+  func test_init_equalElements_keepsFirst() {
+    // Elements that compare equal but are distinguishable by their tag.
+    struct Item: Comparable {
+      var value: Int
+      var tag: Int
+
+      static func == (left: Self, right: Self) -> Bool {
+        left.value == right.value
+      }
+
+      static func < (left: Self, right: Self) -> Bool {
+        left.value < right.value
+      }
+    }
+
+    withEvery("count", in: [1, 2, 10, 100]) { count in
+      withEvery("copies", in: [2, 3]) { copies in
+        // Every value appears `copies` times, tagged with its copy number.
+        let items: [Item] = (0 ..< copies).flatMap { copy in
+          let values = copy.isMultiple(of: 2)
+            ? Array(0 ..< count)
+            : Array((0 ..< count).reversed())
+          return values.map { Item(value: $0, tag: copy) }
+        }
+        let set = SortedSet(items)
+        expectEqual(set.count, count)
+        // Like `Set`, keep the first occurrence of each element.
+        expectEqualElements(set.map { $0.tag }, repeatElement(0, count: count))
+      }
+    }
+
+    let literal: SortedSet<Item> = [
+      Item(value: 1, tag: 0), Item(value: 0, tag: 0),
+      Item(value: 1, tag: 1), Item(value: 0, tag: 1),
+    ]
+    expectEqualElements(literal.map { $0.tag }, [0, 0])
   }
 }
 

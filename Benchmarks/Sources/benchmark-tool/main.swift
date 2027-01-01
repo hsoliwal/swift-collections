@@ -31,27 +31,38 @@ benchmark.registerCustomGenerators()
 benchmark.addArrayBenchmarks()
 benchmark.addSetBenchmarks()
 benchmark.addDictionaryBenchmarks()
-benchmark.addTreeDictionaryBenchmarks()
+
 benchmark.addDequeBenchmarks()
 benchmark.addRigidDequeBenchmarks()
 benchmark.addUniqueDequeBenchmarks()
+
 benchmark.addOrderedSetBenchmarks()
 benchmark.addOrderedDictionaryBenchmarks()
-#if UnstableSortedCollections
-benchmark.addSortedSetBenchmarks()
-benchmark.addSortedDictionaryBenchmarks()
-#endif
+
 benchmark.addHeapBenchmarks()
+
 benchmark.addBitSetBenchmarks()
 benchmark.addBitArrayBenchmarks()
+
+benchmark.addRigidSetBenchmarks()
+benchmark.addUniqueSetBenchmarks()
+benchmark.addRigidDictionaryBenchmarks()
+benchmark.addUniqueDictionaryBenchmarks()
+
 benchmark.addTreeSetBenchmarks()
-benchmark.addCppBenchmarks()
-#if EnableRustBenchmarks
-benchmark.addRustBenchmarks()
-#endif
+benchmark.addTreeDictionaryBenchmarks()
+
+benchmark.addSortedSetBenchmarks()
+benchmark.addSortedDictionaryBenchmarks()
+
 benchmark.addBigStringBenchmarks()
 #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS)
 benchmark.addFoundationBenchmarks()
+#endif
+
+benchmark.addCppBenchmarks()
+#if EnableRustBenchmarks
+benchmark.addRustBenchmarks()
 #endif
 
 benchmark.main()

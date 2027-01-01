@@ -41,6 +41,7 @@ extension _HashNode {
           unsafe try UnsafeHandle.update(res.leaf) {
             let p = unsafe $0.itemPtr(at: res.slot)
             unsafe p.pointee.value = try combine(lp.pointee.value, p.pointee.value)
+            unsafe p.pointee.key = lp.pointee.key // Keep `self`'s instance
           }
         }
         return unsafe c - (res.inserted ? 0 : 1)
@@ -106,10 +107,8 @@ extension _HashNode {
           let rslot = unsafe r.childMap.slot(of: bucket)
           let rp = unsafe r.childPtr(at: rslot)
 
-          self.ensureUnique(
-            isUnique: isUnique, withFreeSpace: _HashNode.spaceForSpawningChild)
-          let item = unsafe self.removeItem(at: bucket)
-          delta &-= 1
+          let lslot = unsafe self.read { unsafe $0.itemMap.slot(of: bucket) }
+          let item = unsafe self.read { unsafe $0[item: lslot] }
           var child = unsafe rp.pointee
           let r = unsafe child.updateValue(
             level.descend(), forKey: item.key, _Hash(item.key)
@@ -120,8 +119,13 @@ extension _HashNode {
             try unsafe UnsafeHandle.update(r.leaf) {
               let p = unsafe $0.itemPtr(at: r.slot)
               unsafe p.pointee.value = try combine(item.value, p.pointee.value)
+              unsafe p.pointee.key = item.key // Keep `self`'s instance
             }
           }
+          self.ensureUnique(
+            isUnique: isUnique, withFreeSpace: _HashNode.spaceForSpawningChild)
+          _ = unsafe self.removeItem(at: bucket, lslot)
+          delta &-= 1
           unsafe self.insertChild(child, bucket)
           isUnique = true
           delta &+= child.count
@@ -158,13 +162,17 @@ extension _HashNode {
         else if unsafe r.childMap.contains(bucket) {
           let rslot = unsafe r.childMap.slot(of: bucket)
           self.ensureUnique(isUnique: isUnique)
+          let oldCount = unsafe self.read { unsafe $0[child: lslot].count }
+          defer {
+            let newCount = unsafe self.read { unsafe $0[child: lslot].count }
+            self.count &+= newCount &- oldCount
+          }
           let d = unsafe try self.update { l in
             unsafe try l[child: lslot].merge(
               level.descend(),
               r[child: rslot],
               combine)
           }
-          self.count &+= d
           delta &+= d
           isUnique = true
         }
@@ -293,9 +301,8 @@ extension _HashNode {
     return unsafe try other.read { r in
       let bucket = unsafe r.collisionHash[level]
       if unsafe self.read({ unsafe $0.itemMap.contains(bucket) }) {
-        self.ensureUnique(
-          isUnique: isUnique, withFreeSpace: _HashNode.spaceForSpawningChild)
-        let item = unsafe self.removeItem(at: bucket)
+        let lslot = unsafe self.read { unsafe $0.itemMap.slot(of: bucket) }
+        let item = unsafe self.read { unsafe $0[item: lslot] }
         let h = _Hash(item.key)
         var copy = other
         let res = unsafe copy.updateValue(level.descend(), forKey: item.key, h) {
@@ -305,21 +312,29 @@ extension _HashNode {
           unsafe try UnsafeHandle.update(res.leaf) {
             let p = unsafe $0.itemPtr(at: res.slot)
             unsafe p.pointee.value = try combine(item.value, p.pointee.value)
+            unsafe p.pointee.key = item.key // Keep `self`'s instance
           }
         }
+        self.ensureUnique(
+          isUnique: isUnique, withFreeSpace: _HashNode.spaceForSpawningChild)
+        _ = unsafe self.removeItem(at: bucket, lslot)
         assert(self.count > 0) // Singleton case handled up front above
         unsafe self.insertChild(copy, bucket)
         return unsafe other.count - (res.inserted ? 0 : 1)
       }
       if unsafe self.read({ unsafe $0.childMap.contains(bucket) }) {
         self.ensureUnique(isUnique: isUnique)
+        let lslot = unsafe self.read { unsafe $0.childMap.slot(of: bucket) }
+        let oldCount = unsafe self.read { unsafe $0[child: lslot].count }
+        defer {
+          let newCount = unsafe self.read { unsafe $0[child: lslot].count }
+          self.count &+= newCount &- oldCount
+        }
         let delta: Int = unsafe try self.update { l in
-          let lslot = unsafe l.childMap.slot(of: bucket)
           let lchild = unsafe l.childPtr(at: lslot)
           return unsafe try lchild.pointee._merge(level.descend(), other, combine)
         }
         assert(delta >= 0)
-        self.count &+= delta
         return delta
       }
       self.ensureUnique(
